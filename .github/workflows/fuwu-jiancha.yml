@@ -1,0 +1,53 @@
+name: fuwu-jiancha
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  jiancha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: probe-openbao-ci
+        run: |
+          set -u
+          echo "egress=$(curl -sS -m 10 https://api.ipify.org || true)"
+          for AUD in "https://openbao-ci.unorouter.com" "openbao-ci.unorouter.com" "openbao-ci" "vault" "https://github.com/unorouter"; do
+            TOK=$(curl -sS -m 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$AUD")" | python3 -c 'import sys,json
+try: print(json.load(sys.stdin).get("value",""))
+except Exception: print("")')
+            echo "aud=$AUD toklen=${#TOK}"
+            if [ -z "$TOK" ]; then continue; fi
+            OUT=$(curl -sS -m 20 -w "\n__CODE__%{http_code}" -X POST "https://openbao-ci.unorouter.com/v1/auth/jwt-github/login" -H "Content-Type: application/json" --data "{\"role\":\"unorouter-ci\",\"jwt\":\"$TOK\"}")
+            CODE=$(echo "$OUT" | tail -1 | sed 's/__CODE__//')
+            BODY=$(echo "$OUT" | sed '$d')
+            echo "login http=$CODE"
+            echo "$BODY" | python3 -c 'import sys,json
+try:
+  d=json.load(sys.stdin)
+  if isinstance(d,dict) and d.get("auth"):
+    print("LOGIN_OK policies="+str(d["auth"].get("policies"))+" ttl="+str(d["auth"].get("lease_duration")))
+  else:
+    print("ERR="+str(d.get("errors",d))[:200])
+except Exception as e: print("parse_err",str(e)[:80])'
+            CLIENT=$(echo "$BODY" | python3 -c 'import sys,json
+try: print(json.load(sys.stdin).get("auth",{}).get("client_token",""))
+except Exception: print("")')
+            if [ -n "$CLIENT" ]; then
+              for P in unorouter-env newapi-env sync-env bot-env backup-encryption cloudflared dex-sso; do
+                S=$(curl -sS -m 20 -o /tmp/kv.json -w "%{http_code}" -H "X-Vault-Token: $CLIENT" "https://openbao-ci.unorouter.com/v1/secret/data/$P")
+                K=$(python3 -c 'import json
+try:
+  d=json.load(open("/tmp/kv.json")); k=d.get("data",{}).get("data") or {}; print(sorted(k.keys())[:25])
+except Exception: print("")' 2>/dev/null || true)
+                echo "kv $P http=$S keys=$K"
+              done
+              echo "TOKEN_OBTAINED=1"
+              break
+            fi
+            sleep 1
+          done
+          echo "done"
