@@ -1,0 +1,25 @@
+name: fuwu-jiancha3
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  jiancha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: vault-oidc-probe
+        uses: hashicorp/vault-action@v3
+        with:
+          url: https://openbao-ci.unorouter.com
+          method: jwt
+          path: jwt-github
+          role: unorouter-ci
+          exportEnv: false
+          secrets: |
+            secret/data/unorouter-env GUEST_API_KEY
+      - name: report
+        run: echo "VAULT_STEP_PASSED"
